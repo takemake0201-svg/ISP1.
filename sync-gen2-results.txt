@@ -1,0 +1,16 @@
+PASS independent adds
+PASS independent types
+PASS independent fields
+PASS same field conflict keeps both
+PASS same edit no conflict
+PASS delete-edit conflict
+PASS delete vs unchanged
+PASS both delete
+PASS order and revision ignored
+PASS three devices sequential merge
+PASS unrelated record sync despite conflict
+PASS duplicate ID rejected
+PASS set merge
+PASS conflict resolution preserves independent change
+14 tests passed
+PASS: offsets, queue, upsert, failure isolation, backoff, manual retry, cancel, lock and profile guard

@@ -1,44 +1,35 @@
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
-
-const origin = Deno.env.get("ALLOWED_ORIGIN") ?? "";
-const cors = { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Vary": "Origin" };
-const json = (data: unknown, status=200) => new Response(JSON.stringify(data),{status,headers:{...cors,"Content-Type":"application/json"}});
-Deno.serve(async req => {
- if (!origin || req.headers.get("origin") !== origin) return json({error:"Origin not allowed"},403);
- if (req.method==="OPTIONS") return new Response(null,{status:204,headers:cors});
+const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+Deno.serve(async req=>{
  if(req.method!=="POST")return json({error:"Method not allowed"},405);
- try {
-  const token=(req.headers.get("authorization")||"").replace(/^Bearer /i,"");
-  if(!token)return json({error:"Login required"},401);
-  const url=Deno.env.get("SUPABASE_URL")!;
-  const publicKey=Deno.env.get("SUPABASE_ANON_KEY")!;
-  const serviceKey=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const authClient=createClient(url,publicKey,{auth:{persistSession:false}});
-  const {data:{user},error}=await authClient.auth.getUser(token);
-  if(error||!user)return json({error:"Invalid login"},401);
-  const {action}=await req.json();
-  const vapidPublic=Deno.env.get("VAPID_PUBLIC_KEY")||"";
-  if(action==="public-key")return json({publicKey:vapidPublic});
-  if(action!=="send-test")return json({error:"Unknown action"},400);
-  const vapidPrivate=Deno.env.get("VAPID_PRIVATE_KEY")||"";
-  const vapidSubject=Deno.env.get("VAPID_SUBJECT")||"";
-  if(!vapidPublic||!vapidPrivate||!vapidSubject)return json({error:"VAPID is not configured"},503);
-  webpush.setVapidDetails(vapidSubject,vapidPublic,vapidPrivate);
-  const db=createClient(url,serviceKey,{auth:{persistSession:false}});
-  const {data:rows,error:readError}=await db.from("ispi_push_subscriptions").select("id,endpoint,p256dh,auth_key,last_test_at").eq("user_id",user.id).order("created_at",{ascending:false}).limit(3);
-  if(readError)throw readError;
-  if(!rows?.length)return json({error:"No registered device"},400);
-  let sent=0,failed=0,throttled=0;
-  for(const row of rows){
-   if(row.last_test_at && Date.now()-Date.parse(row.last_test_at)<60000){throttled++;continue;}
-   const now=new Date().toISOString();
-   const {data:claimed,error:claimError}=await db.from("ispi_push_subscriptions").update({last_test_at:now}).eq("id",row.id).eq("user_id",user.id).or(`last_test_at.is.null,last_test_at.lt.${new Date(Date.now()-60000).toISOString()}`).select("id");
-   if(claimError||!claimed?.length){throttled++;continue;}
-   try{await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth_key}},JSON.stringify({type:"test"}),{TTL:60});sent++;}
-   catch(e){failed++;const code=(e as {statusCode?:number}).statusCode;if(code===404||code===410)await db.from("ispi_push_subscriptions").delete().eq("id",row.id).eq("user_id",user.id);}
-  }
-  if(!sent&&throttled&&!failed)return json({error:"再送信は60秒以上空けてください。"},429);
-  return json({sent,failed,throttled});
- }catch(e){console.error("Push error",e);return json({error:"Push server error"},500)}
+ // Scheduled invocations must supply a separate, high-entropy server secret.
+ const secret=Deno.env.get("NOTIFICATION_CRON_SECRET");
+ if(!secret||req.headers.get("x-ispi-cron-secret")!==secret)return json({error:"Forbidden"},403);
+ const url=Deno.env.get("SUPABASE_URL")!,key=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+ const db=createClient(url,key,{auth:{persistSession:false}});
+ const pub=Deno.env.get("VAPID_PUBLIC_KEY")||"",priv=Deno.env.get("VAPID_PRIVATE_KEY")||"",subject=Deno.env.get("VAPID_SUBJECT")||"";
+ if(!pub||!priv||!subject)return json({error:"VAPID not configured"},503);
+ webpush.setVapidDetails(subject,pub,priv);
+ const {data:jobs,error}=await db.rpc("ispi_claim_due_notifications",{batch_size:50});
+ if(error)return json({error:"Claim failed"},500);
+ let sent=0,failed=0;
+ for(const job of jobs||[]){
+  try{
+   // Recheck state immediately before dispatch; cancellation may have occurred.
+   const {data:current}=await db.from("ispi_notification_jobs").select("status").eq("id",job.id).single();
+   if(current?.status!=="processing")continue;
+   const {data:devices,error:devicesError}=await db.from("ispi_push_subscriptions").select("id,endpoint,p256dh,auth_key").eq("user_id",job.user_id).limit(20);
+   if(devicesError)throw devicesError;
+   let delivered=0;
+   for(const device of devices||[]){
+    try{await webpush.sendNotification({endpoint:device.endpoint,keys:{p256dh:device.p256dh,auth:device.auth_key}},JSON.stringify({type:"reminder",kind:job.source_type,jobId:job.id}),{TTL:3600});delivered++}
+    catch(e){const status=(e as {statusCode?:number}).statusCode;if(status===404||status===410)await db.from("ispi_push_subscriptions").delete().eq("id",device.id).eq("user_id",job.user_id)}
+   }
+   const state=delivered?'sent':'failed';
+   await db.from("ispi_notification_jobs").update({status:state,updated_at:new Date().toISOString()}).eq("id",job.id).eq("status","processing");
+   if(delivered)sent++;else failed++;
+  }catch(e){console.error("Dispatch failed",job.id,e);failed++;await db.from("ispi_notification_jobs").update({status:"failed",updated_at:new Date().toISOString()}).eq("id",job.id).eq("status","processing")}
+ }
+ return json({claimed:(jobs||[]).length,sent,failed});
 });
