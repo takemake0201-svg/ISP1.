@@ -1,0 +1,24 @@
+PASS independent adds
+PASS independent types
+PASS independent fields
+PASS same field conflict keeps both
+PASS same edit no conflict
+PASS delete-edit conflict
+PASS delete vs unchanged
+PASS both delete
+PASS order and revision ignored
+PASS three devices sequential merge
+PASS unrelated record sync despite conflict
+PASS duplicate ID rejected
+PASS set merge
+PASS conflict resolution preserves independent change
+14 tests passed
+PASS: offsets, queue, non-overwriting insert, failure isolation, backoff, manual retry, cancel, lock and profile guard
+PASS default detail, class-task name, Japanese timezone, late registration, completed/expired exclusion
+PASS configurable offsets, optional fields, device IDs
+PASS privacy omits name/date/time/notes from payload
+PASS master stop
+PASS individual stop
+PASS Service Worker detailed push, safe route, legacy payload compatibility
+PASS inline JS syntax
+PASS SW syntax
