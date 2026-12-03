@@ -26,14 +26,17 @@ Deno.serve(async req=>{
    if(!Number.isFinite(deadline)||deadline<=Date.now()){
     await db.from("ispi_notification_jobs").update({status:"cancelled",updated_at:new Date().toISOString()}).eq("id",job.id).eq("status","processing").eq("updated_at",current.updated_at);continue;
    }
-   const detail=current.detail||{},kind=current.source_type==='todo'?'todo':'schedule';
+   const detail=current.detail||{},kind=current.source_type;
    const remaining=Math.max(1,Math.ceil((deadline-Date.now())/60000));
-   const title=`【${kind==='todo'?'ToDo':'スケジュール'}】${kind==='todo'?'締切':'開始'}${remaining===1440?'24時間':remaining+'分'}前のお知らせ`;
+   let title=`【${kind==='todo'?'ToDo':'スケジュール'}】${kind==='todo'?'締切':'開始'}${remaining===1440?'24時間':remaining+'分'}前のお知らせ`;
    const field=(v:unknown,max=160)=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,max):'';
-   const body=detail.private===true||!detail.name?'ISP-Ⅰを開いて確認してください。':[
+   let body=detail.private===true||!detail.name?'ISP-Ⅰを開いて確認してください。':[
     field(detail.name),`${kind==='todo'?'締切':'開始'}：${field(detail.date,10)} ${field(detail.time,5)}`,
     kind==='todo'?'状態：未完了':detail.end?'終了：'+field(detail.end,5):'',detail.location?'場所：'+field(detail.location):'',detail.course?'関連授業：'+field(detail.course):'',detail.note?'備考：'+field(detail.note):''
    ].filter(Boolean).join('\n');
+   if(kind==='overdue'){title='【ToDo】締切を超過しました';body=detail.private?'ISP-Ⅰを開いて確認してください。':[field(detail.name),`締切：${field(detail.date,10)} ${field(detail.time,5)}`,'状態：未完了'].filter(Boolean).join('\n');}
+   if(kind==='daily'){title='【本日の総合通知】';const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:'未確認';body=detail.private?'ISP-Ⅰを開いて確認してください。':[`対象日：${field(detail.date,10)}`,`本日のスケジュール：${count(detail.scheduleCount)}件`,`本日締切のToDo：${count(detail.dueCount)}件`,`未完了ToDo：${count(detail.openCount)}件`,'※最終同期時点の集計'].join('\n');}
+   if(kind==='system'){title='【システム】異常を検知しました';const labels:Record<string,string>={conflict:'クラウド同期の未解決競合',queue:'通知予約の通信・認証エラー',failed:'通知送信失敗',stalled:'通知予約の処理遅延',subscription:'登録端末なし'};body=detail.private?'ISP-Ⅰの障害診断を確認してください。':[(Array.isArray(detail.codes)?detail.codes.filter((c:unknown)=>typeof c==='string'&&Object.hasOwn(labels,c)).map((c:string)=>labels[c]).join('／'):''),'通知管理の障害診断を確認してください。'].filter(Boolean).join('\n');}
    let deviceQuery=db.from("ispi_push_subscriptions").select("id,endpoint,p256dh,auth_key").eq("user_id",job.user_id);
    if(Array.isArray(detail.deviceIds)){
     const ids=detail.deviceIds.filter((id:unknown)=>typeof id==='string'&&/^\d{1,18}$/.test(id)).slice(0,20);
@@ -50,7 +53,7 @@ Deno.serve(async req=>{
      if(check?.status!=="processing"||check.updated_at!==current.updated_at||Date.now()>=deadline)break;
      attempts++;
      try{
-      await webpush.sendNotification({endpoint:device.endpoint,keys:{p256dh:device.p256dh,auth:device.auth_key}},JSON.stringify({type:"reminder",kind,jobId:job.id,sourceId:current.source_id,title,body}),{TTL:Math.max(0,Math.min(3600,Math.floor((deadline-Date.now())/1000))),timeout:5000});
+      await webpush.sendNotification({endpoint:device.endpoint,keys:{p256dh:device.p256dh,auth:device.auth_key}},JSON.stringify({type:"reminder",kind:kind==='overdue'?'todo':kind,jobId:job.id,sourceId:current.source_id,title,body}),{TTL:Math.max(0,Math.min(3600,Math.floor((deadline-Date.now())/1000))),timeout:5000});
       delivered++;result="accepted";httpStatus=null;break;
      }catch(e){
       const status=(e as {statusCode?:number}).statusCode;httpStatus=typeof status==='number'?status:null;

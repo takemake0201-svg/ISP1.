@@ -5,7 +5,7 @@ self.addEventListener('notificationclick',event=>{
  event.notification.close();
  event.waitUntil((async()=>{
   const route=event.notification.data?.route;
-  const url=new URL('./',self.registration.scope);url.searchParams.set('notification',route==='todo'||route==='schedule'?route:'test');
+  const url=new URL('./',self.registration.scope);url.searchParams.set('notification',['todo','schedule','daily','system'].includes(route)?route:'test');
   if(typeof event.notification.data?.target==='string'&&event.notification.data.target.length<=200)url.searchParams.set('target',event.notification.data.target);
   const target=url.href;
   const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
