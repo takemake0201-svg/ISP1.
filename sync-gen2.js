@@ -1,6 +1,6 @@
 /* Snapshot transport, record-level three-way merge. Pure functions. */
 (function(root){
-const keys=['todos','schedules','routines','memos','history','notices','classes'];
+const keys=['todos','schedules','routines','memos','history','notices','classes','completedTodoIds'];
 const sets=['enabledExtensions','memoLabels'];
 const clone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
 const canon=v=>v===undefined?'undefined':v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canon).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
@@ -16,6 +16,10 @@ const c={key,id,reason,base:clone(b),local:clone(l),remote:clone(r)};if(reason){
 for(const k of keys){const [b,l,r]=[base,local,remote].map(x=>index(x[k]));for(const id of new Set([...b.keys(),...l.keys(),...r.keys()]))item(k,id,b.get(id),l.get(id),r.get(id),true)}
 for(const k of sets){const [b,l,r]=[base,local,remote].map(x=>new Set(x[k]));const v=[...new Set([...b,...l,...r])].filter(x=>l.has(x)===r.has(x)?l.has(x):l.has(x)===b.has(x)?r.has(x):l.has(x)).sort();for(const d of [server,device,nextBase])d[k]=v}
 for(const k of new Set([...Object.keys(base),...Object.keys(local),...Object.keys(remote)])){if(keys.includes(k)||sets.includes(k))continue;item(k,null,base[k],local[k],remote[k],k==='notificationSettings')}
-return {server,device,nextBase,conflicts}}
+// Completion is monotonic across devices, including a stale copy of a task.
+const completed=[...new Set([base,local,remote].flatMap(d=>d.completedTodoIds.map(x=>x.id)))];
+const completedSet=new Set(completed);
+for(const d of [server,device,nextBase]){d.completedTodoIds=completed.map(id=>({id}));d.todos=d.todos.filter(t=>!completedSet.has(t.id));}
+return {server,device,nextBase,conflicts:conflicts.filter(c=>c.key!=='completedTodoIds'&&!(c.key==='todos'&&completedSet.has(c.id)))}}
 root.ISPCloudGen2={merge,normalized,eq,replace,canon};if(typeof module!=='undefined')module.exports=root.ISPCloudGen2;
 })(globalThis);
